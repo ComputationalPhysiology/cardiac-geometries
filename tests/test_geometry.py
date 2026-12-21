@@ -134,3 +134,35 @@ def test_save_load_multiple_meshes(tmp_path, example_data):
     assert (new_geo.mesh2.coordinates() == geo.mesh2.coordinates()).all()
     assert (new_geo.ffun2.array() == geo.ffun2.array()).all()
     assert (new_geo.f02.vector().get_local() == geo.f02.vector().get_local()).all()
+
+
+@pytest.mark.parametrize(
+    "fiber_space",
+    [("CG", 1), ("CG", 2), ("DG", 0), ("Quadrature", 4)],
+)
+def test_parse_signature_roundtrip(fiber_space):
+    from cardiac_geometries.geometry import parse_signature
+
+    mesh = dolfin.UnitCubeMesh(1, 1, 1)
+    family, degree = fiber_space
+    kwargs = {"quad_scheme": "default"} if family == "Quadrature" else {}
+    el = dolfin.VectorElement(family, mesh.ufl_cell(), degree, **kwargs)
+    assert parse_signature(repr(el)) == el
+
+
+def test_load_rejects_code_in_signature(tmp_path, example_data):
+    import h5py
+    import numpy as np
+
+    path = tmp_path / "geo.h5"
+    Geometry(mesh=example_data.mesh, f0=example_data.f0, schema=None).save(path)
+    marker = tmp_path / "marker.txt"
+    with h5py.File(path, "a") as h5file:
+        group = h5file["microstructure/f0"]
+        sig = group.attrs["signature"].decode()
+        payload = f'open({str(marker)!r}, "w").close() or {sig}'
+        group.attrs["signature"] = np.bytes_(payload)
+
+    with pytest.raises(ValueError, match="Unsupported element signature"):
+        Geometry.from_file(path)
+    assert not marker.exists()
