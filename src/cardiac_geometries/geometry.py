@@ -1,3 +1,4 @@
+import ast
 import json
 import logging
 import warnings
@@ -30,6 +31,41 @@ from .viz import h5_to_dict
 from .viz import h5pyfile
 
 logger = logging.getLogger(__name__)
+
+_SIGNATURE_NAMES = {
+    "FiniteElement": FiniteElement,
+    "VectorElement": VectorElement,
+    "Cell": Cell,
+    "tetrahedron": tetrahedron,
+}
+
+
+def parse_signature(signature: str):
+    """Rebuild a UFL element from the signature string stored in the file.
+
+    The signature is the repr of the element, e.g.
+    ``VectorElement(FiniteElement('Lagrange', tetrahedron, 1), dim=3)``. It comes from
+    the file, so it is checked to be only element constructors with literal arguments
+    before it is evaluated, instead of passing it to eval() as is.
+    """
+    tree = ast.parse(signature, mode="eval")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            ok = isinstance(node.func, ast.Name) and node.func.id in _SIGNATURE_NAMES
+        elif isinstance(node, ast.Name):
+            ok = node.id in _SIGNATURE_NAMES
+        else:
+            ok = isinstance(
+                node,
+                (ast.Expression, ast.Constant, ast.keyword, ast.Load, ast.Tuple),
+            )
+        if not ok:
+            raise ValueError(f"Unsupported element signature: {signature!r}")
+    return eval(
+        compile(tree, "<signature>", "eval"),
+        {"__builtins__": {}},
+        dict(_SIGNATURE_NAMES),
+    )
 
 
 class MeshTypes(Enum):
@@ -75,7 +111,7 @@ def load_microstructure(mesh, microstructure_path) -> Microstructure:
     with h5pyfile(microstructure_path, comm=mesh.mpi_comm()) as h5file:
         signature = h5file["f0"].attrs["signature"].decode()
 
-    sig = eval(signature)
+    sig = parse_signature(signature)
     sig._quad_scheme = "default"
     V = dolfin.FunctionSpace(mesh, sig)
     f0 = dolfin.Function(V)
@@ -249,7 +285,7 @@ def populate_data(schema, groups, comm, path, data, signatures):
             signature = signatures.get(name)
             if signature is None:
                 continue
-            sig = eval(signature)
+            sig = parse_signature(signature)
             sig._quad_scheme = "default"
             V = dolfin.FunctionSpace(current_mesh, sig)
             data[name] = dolfin.Function(V)
@@ -529,7 +565,7 @@ class Geometry:
                     continue
                 current_mesh = data[p.mesh_key]
 
-                sig = eval(signature)
+                sig = parse_signature(signature)
                 sig._quad_scheme = "default"
                 V = dolfin.FunctionSpace(current_mesh, sig)
                 data[name] = dolfin.Function(V)
